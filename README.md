@@ -1,17 +1,15 @@
-# XMRPay PHP · 0.3.0-alpha1
+# XMRPay PHP alpha
 
-A watch-only Monero payment engine for PHP. Give it a primary address, its private view key and a daemon you operate or trust. It checks incoming payments without a spend key or wallet RPC.
+XMRPay checks incoming Monero payments in PHP using your primary address, your private view key and a node you run or trust. The checkout doesn’t need wallet RPC.
 
-## Try the alpha
+I’d like a few people to [try a payment on stagenet](docs/TESTING.md) and compare the amount XMRPay sees with the amount in their wallet.
 
-I’d like you to try it with a disposable stagenet wallet. The [testing guide](docs/TESTING.md) walks you through loading the native module, checking the experimental CARROT receiver offline and verifying one classic stagenet payment.
-
-With the module enabled, run this from the repository root:
+You can also check the CARROT receiver offline. With the native module loaded, run this from the repo root:
 
 ```sh
 php tests/carrot-scan.test.php
 ```
 
-Expect `39 passed, 0 failed`. If your result differs, please [report the step and PHP version](https://github.com/SlowBearDigger/xmr-pay-php/issues). Keep wallet keys and node credentials private.
+You should get `39 passed, 0 failed`. If a check fails, [tell me which one](https://github.com/SlowBearDigger/xmr-pay-php/issues) and which PHP version you used.
 
 [License](LICENSE) · [Third-party notices](NOTICE)

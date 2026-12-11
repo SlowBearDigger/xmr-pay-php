@@ -4,7 +4,7 @@ The kit includes Linux x86-64 non-thread-safe modules for PHP 7.4 and 8.0–8.5.
 
 ## 1. Load the receiver
 
-Download the native tarball and `SHA256SUMS` from the alpha release into an empty directory. Run these commands there in the same shell.
+Download the native tarball and `SHA256SUMS` from the alpha release into an empty directory. Open a shell there and use it for the rest of the test.
 
 ```sh
 set -eu
@@ -21,7 +21,7 @@ export LD_LIBRARY_PATH="$PWD${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 php -d "extension=$module" --ri xmrpay_receiver
 ```
 
-Both checksum checks should report `OK`. PHP should print `xmrpay_receiver`.
+Look for `OK` from sha256sum and `xmrpay_receiver` from PHP.
 
 ## 2. Check CARROT offline
 
@@ -30,11 +30,11 @@ php -d "extension=$module" xmr-pay-php/tests/carrot-beta3.test.php
 php -d "extension=$module" xmr-pay-php/tests/carrot-scan.test.php
 ```
 
-Expect `ALL GREEN` and `39 passed, 0 failed`. These fixed inputs exercise beta 3.1 and the opt-in typed receiver, including rejection of a receipt under the wrong revision. A live CARROT payment needs a wallet and daemon for the same experimental revision.
+Expect `ALL GREEN` and `39 passed, 0 failed`. The tests cover beta 3.1 and the opt-in typed receiver. They include a receipt that only the matching revision should recognize.
 
 ## 3. Check a classic stagenet payment
 
-Create a fresh receiving subaddress in a disposable stagenet wallet. Before paying, record the stagenet daemon's chain height. Save this JSON outside the web root at `$HOME/private/xmrpay-test-invoice.json` with permissions `0600`. Replace the example values with your trusted stagenet node, the receiving subaddress, its wallet's private view key and the current chain height minus one.
+Create a fresh subaddress in your stagenet wallet. Save the JSON below at `$HOME/private/xmrpay-test-invoice.json` (mode `0600`). Fill in your node URL, subaddress and wallet view key. For `birthday`, use the daemon’s current height minus one, before you send the payment.
 
 ```json
 {
@@ -52,6 +52,6 @@ Create a fresh receiving subaddress in a disposable stagenet wallet. Before payi
 php -d "extension=$module" xmr-pay-php/examples/check-invoice.php < "$HOME/private/xmrpay-test-invoice.json"
 ```
 
-Run it before paying. Expect `payment.paid` to be `false`. Send 0.001 test XMR once from a separate wallet. Run the same command again after two confirmations. A complete scan of the unlocked payment should return `payment.paid: true` and zero shortfall. Compare the amount with the receiving wallet.
+Run it once before paying. You should see `payment.paid` set to `false`. Send 0.001 test XMR from another wallet. After two confirmations, run it again. Once the payment is unlocked and the scan finishes, look for `payment.paid` set to `true` and a shortfall of zero.
 
-The example reads up to 30 blocks per call and has a time budget. A slow node can produce `scan_incomplete` even when the wallet shows the payment. Keep the original address, payment and birthday. The [adapter guide](EXPERIMENTAL-PAYMENTS.md) covers persistent checkpoints for longer scans.
+If you get `scan_incomplete`, check `scanned_to` before treating the displayed shortfall as money owed. This example reads up to 30 blocks and can time out on a slow node. For longer scans, the [adapter saves its progress](EXPERIMENTAL-PAYMENTS.md).
