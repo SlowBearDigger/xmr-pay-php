@@ -1,6 +1,6 @@
 # XMRPay PHP
 
-XMRPay checks incoming Monero payments in PHP. It needs your primary address, private view key and a node you run or trust. Checkout runs without wallet RPC.
+XMRPay checks incoming Monero payments in PHP. Watch checkout derives each invoice subaddress from a classic Monero account’s primary address, private view key and subaddress index. The store scans for receipts locally using a node you run or trust. Checkout runs without wallet RPC.
 
 **0.3.0-alpha1** · [WooCommerce Watch](docs/TESTING.md#woocommerce-watch) · [CARROT revisions](docs/CARROT-BETA3.md)
 
@@ -18,11 +18,11 @@ A passing run ends with `39 passed, 0 failed`.
 
 ## How the receiver reads a payment
 
-Each invoice gets a subaddress. XMRPay reads blocks from the node and scans them locally. The PHP extension handles the curve operations for both output formats.
+The scanner takes the invoice address and private view key. Its PHP extension handles the curve operations for classic and CARROT outputs.
 
 ### Classic mainnet
 
-The sender publishes a one-time key for each output. To recognize output `i`, the receiver combines the private view key `a` with the transaction public key `R`. It tries the additional key for that output when one is present.
+The sender publishes a one-time key for each output. To recognize output `i` (counting from zero), the receiver combines the private view key `a` with the transaction public key `R`. It tries the additional key for that output when one is present.
 
 ```math
 \begin{aligned}
@@ -32,13 +32,13 @@ P &= B + sG
 \end{aligned}
 ```
 
-`enc` encodes the point as 32 bytes, `∥` joins byte strings, and `H_s` hashes them to a scalar. `G` is the base point. If the calculated `P` equals the output key, the payment belongs to the invoice with public spend key `B`.
+`enc` encodes the point as 32 bytes, `∥` joins byte strings, and `H_s` hashes them to a scalar. `G` is the base point. If the calculated `P` equals the output key, the output matches the invoice subaddress whose public spend key is `B`.
 
-For a modern RingCT output, the receiver XORs the encrypted amount with the first eight bytes of `Keccak-256("amount" || s)` and reads the result as a little-endian integer. [Classic scanner](src/Scanner.php)
+For a compact RingCT amount, the receiver hashes the six ASCII bytes `amount` followed by the 32-byte little-endian encoding of `s` with Keccak-256. It XORs the first eight hash bytes with the encrypted amount and reads the result as an unsigned little-endian integer. [Classic scanner](src/Scanner.php) · [Monero’s RingCT decoder](https://github.com/monero-project/monero/blob/v0.18.5.5/src/ringct/rctOps.cpp#L674-L685)
 
 ### FCMP++ and CARROT
 
-On classic mainnet, CLSAG hides the spent output in a ring of 16. FCMP++ would let the sender prove membership across the eligible outputs on chain. The daemon verifies that proof. The part XMRPay needs for an incoming payment is CARROT, which changes how the recipient reads each new output. [Mainnet rules](https://github.com/monero-project/monero/blob/v0.18.5.5/src/hardforks/hardforks.cpp) · [Monero’s FCMP++ overview](https://www.getmonero.org/2024/04/27/fcmps.html)
+On classic mainnet, a normal RingCT spend uses a CLSAG ring of 16 outputs for each input. FCMP++ would let the sender prove the spent output is among the eligible outputs on chain without naming it. On the experimental network the daemon verifies that proof. XMRPay reads the receiving side of the transaction using CARROT. [Mainnet rules](https://github.com/monero-project/monero/blob/v0.18.5.5/src/cryptonote_core/blockchain.cpp#L3272-L3335) · [Monero’s FCMP++ overview](https://www.getmonero.org/2024/04/27/fcmps.html)
 
 For an external CARROT payment, the receiver combines the incoming view key with the output’s ephemeral public key using mx25519. A three-byte view tag lets it skip most foreign outputs. On a tag match, it derives two offsets, `g` and `t`, from the contextualized shared secret and the amount commitment. It removes them from the one-time key `K_o` using CARROT’s fixed points `G` and `T`.
 
@@ -46,16 +46,18 @@ For an external CARROT payment, the receiver combines the incoming view key with
 B = K_o - gG - tT
 ```
 
-The recovered `B` must match a watched invoice. The receiver decrypts the amount and checks the CARROT anchor to verify the address binding. Beta 3.1 is the default. The opt-in typed revision binds the payment type when deriving the contextualized secret and was tested on a private HF18 chain. [CARROT scanner](src/Carrot/Scanner.php) · [Revisions and tests](docs/CARROT-BETA3.md)
+The recovered `B` must equal the public spend key of the address being watched. To decrypt the amount, the receiver XORs the ciphertext with an eight-byte mask. CARROT requests that digest length directly from Monero’s keyed BLAKE2b, using the contextualized secret as the key. The receiver also checks the Janus anchor under the selected revision’s rules. [Reference amount mask](https://github.com/jeffro256/monero/blob/b3b634b9c44e53ada5827f47fbc9f2a446704f8a/src/carrot_core/enote_utils.cpp#L497-L504)
+
+Beta 3.1 is the CARROT default. The opt-in typed revision includes the payment type in the contextualized secret and was tested with signed transfers on a private HF18 chain. [CARROT scanner](src/Carrot/Scanner.php) · [Revisions and tests](docs/CARROT-BETA3.md)
 
 ### From an output to a paid invoice
 
-Both paths rebuild the amount commitment from the decoded amount `v` in atomic units, the blinding scalar `m`, and Monero’s fixed points `G` and `H`.
+For an ordinary confidential payment, both paths rebuild the amount commitment from the decoded amount `v` in atomic units, the blinding scalar `m`, and Monero’s fixed points `G` and `H`.
 
 ```math
 C = mG + vH
 ```
 
-Only a match with the commitment recorded in the transaction verifies that amount. For confirmed checkout, the invoice counts eligible, unlocked outputs after the required confirmations. For example, a 0.03 XMR invoice can be covered by two outputs worth 0.01 and 0.02 XMR.
+The rebuilt commitment must equal the one in the transaction. For confirmed checkout, XMRPay counts each verified output once after its transaction unlock time and the required confirmations. The confirmed total excludes outputs flagged for a double spend. Watch checkout also applies the invoice’s [node agreement policy](docs/NODE-HEALTH.md#optional-two-of-three-watch-fallback) when multiple nodes are configured. Two qualifying outputs of 0.01 and 0.02 XMR cover a 0.03 XMR invoice.
 
 [License](LICENSE) · [Third-party notices](NOTICE)
