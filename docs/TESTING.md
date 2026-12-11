@@ -1,14 +1,14 @@
-# Test the native alpha
+# Use the PHP alpha
 
 The kit includes Linux x86-64 non-thread-safe modules for PHP 7.4 and 8.0–8.5. Use glibc, GNU tar and coreutils, unzip, PHP GMP, BCMath and mbstring, and the system library `libsodium.so.23`. Digest-authenticated nodes also need PHP cURL.
 
 ## 1. Load the receiver
 
-Download the native tarball and `SHA256SUMS` from the alpha release into an empty directory. Open a shell there and use it for the rest of the test.
+Download the native tarball and `SHA256SUMS` from the alpha release into an empty directory. For WooCommerce, download the Nodewatch plugin ZIP into the same directory. Run the commands below in one shell.
 
 ```sh
 set -eu
-sha256sum -c SHA256SUMS
+sha256sum -c --ignore-missing SHA256SUMS
 tar -xzf xmrpay-php-0.3.0-alpha1-linux-x86_64.tar.gz
 cd distribution
 sha256sum -c SHA256SUMS
@@ -55,3 +55,11 @@ php -d "extension=$module" xmr-pay-php/examples/check-invoice.php < "$HOME/priva
 Run it once before paying. You should see `payment.paid` set to `false`. Send 0.001 test XMR from another wallet. After two confirmations, run it again. Once the payment is unlocked and the scan finishes, look for `payment.paid` set to `true` and a shortfall of zero.
 
 If you get `scan_incomplete`, check `scanned_to` before treating the displayed shortfall as money owed. This example reads up to 30 blocks and can time out on a slow node. For longer scans, the [adapter saves its progress](EXPERIMENTAL-PAYMENTS.md).
+
+## WooCommerce Watch
+
+1. Enable `xmrpay_receiver` for the PHP workers serving WordPress and running its scheduled jobs. The CLI flag above applies to a single process. [Native module setup](../native/README.md).
+2. In **Plugins → Add Plugin → Upload Plugin**, select the Nodewatch ZIP from the release and activate it. Under **WooCommerce → Settings → Payments**, enable Monero and choose **Auto-detect in WordPress**. Enter your primary stagenet address, its private view key and your stagenet node URL. Set **Confirmations required** to 2 and save.
+3. Place an order for a downloadable test product and pay the amount shown at checkout. With two confirmations and an unlocked payment, the order should complete and the download should open.
+
+To check a partial payment, set **Underpayment tolerance (XMR)** to zero and place a new order for 0.03 test XMR. Send 0.029999999999. After confirmation, the QR and wallet link should request 0.000000000001 at the same address. Pay that remainder and check the download on the original order.
