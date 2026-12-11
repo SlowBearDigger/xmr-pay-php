@@ -22,6 +22,28 @@ class NodeConfig {
 		return $out;
 	}
 
+	/** Return a stable identifier per authority for binding a resumed Watch scan to its witnesses. */
+	public static function validateAgreement( array $nodes, $minimumNodes, $twoOfThreeFallback = false ) {
+		if ( ! is_int( $minimumNodes ) || $minimumNodes < 1 ) {
+			throw new InvalidArgumentException( 'invalid-minimum-node-count' );
+		}
+		$authorities = array();
+		foreach ( $nodes as $node ) {
+			$parts = parse_url( $node['url'] );
+			$host = strtolower( rtrim( $parts['host'], '.' ) );
+			$port = $parts['port'] ?? ( strtolower( $parts['scheme'] ) === 'https' ? 443 : 80 );
+			$authorities[] = $host . ':' . $port;
+		}
+		$distinct = array_values( array_unique( $authorities ) );
+		if ( count( $distinct ) < $minimumNodes ) {
+			throw new InvalidArgumentException( 'insufficient-distinct-nodes' );
+		}
+		if ( ! is_bool( $twoOfThreeFallback ) || ( $twoOfThreeFallback && ( count( $distinct ) !== 3 || count( $nodes ) !== 3 ) ) ) {
+			throw new InvalidArgumentException( 'fallback-requires-three-distinct-nodes' );
+		}
+		return $authorities;
+	}
+
 	public static function publicList( $nodes ) {
 		$out = array();
 		foreach ( (array) $nodes as $node ) {

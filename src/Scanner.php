@@ -3,43 +3,44 @@
 
 namespace XmrPay;
 
-use MoneroIntegrations\MoneroPhp\Cryptonote;
+require_once __DIR__ . '/ReceiverCryptonote.php';
+use XmrPay\Carrot\Scanner as CarrotScanner;
 
 class Scanner {
 
 	const H_POINT = '8b655970153799af2aeadc9ff1add0ea6c7251d54154cfa92c173a0dd39c1f94';
 
 	private $nodes;
+	private $two_of_three_fallback;
+	private $authorities;
+	private $watch_nodes = null;
+	private $watch_read_failed = false;
 	private $cn;
+	private $carrot_revision = CarrotScanner::BETA_3_1;
 	private $http_timeout;
 	private $network;
-	private $curl_handles = array();
 	private $unsupported_outputs = 0;
 	private $deadline = null;
 	private $last_block_hash = null;
 	private $last_previous_hash = null;
 	private $last_node_error = array( 'code' => 'none', 'node_index' => null, 'url' => '' );
 
-	public function __construct( $node, $network = 'mainnet', $http_timeout = 20, $minimum_nodes = 1 ) {
+	public function __construct( $node, $network = 'mainnet', $http_timeout = 20, $minimum_nodes = 1, $carrot_revision = CarrotScanner::BETA_3_1, $two_of_three_fallback = false ) {
 
+		CarrotScanner::validate_revision( $carrot_revision );
+		if ( ! extension_loaded( 'xmrpay_receiver' ) ) {
+			throw new \RuntimeException( 'This native receiver build requires ext-xmrpay_receiver' );
+		}
+		$this->carrot_revision = $carrot_revision;
 		$this->nodes        = NodeConfig::normalizeList( $node );
-		if ( ! is_int( $minimum_nodes ) || $minimum_nodes < 1 ) {
-			throw new \InvalidArgumentException( 'invalid-minimum-node-count' );
-		}
-		$authorities = array();
-		foreach ( $this->nodes as $configuredNode ) {
-			$parts = parse_url( $configuredNode['url'] );
-			$host = strtolower( rtrim( $parts['host'], '.' ) );
-			$defaultPort = strtolower( $parts['scheme'] ) === 'https' ? 443 : 80;
-			$port = $parts['port'] ?? $defaultPort;
-			$authorities[ $host . ':' . $port ] = true;
-		}
-		if ( count( $authorities ) < $minimum_nodes ) {
-			throw new \InvalidArgumentException( 'insufficient-distinct-nodes' );
-		}
+		$this->authorities = NodeConfig::validateAgreement( $this->nodes, $minimum_nodes, $two_of_three_fallback );
+		$this->two_of_three_fallback = $two_of_three_fallback;
 		$this->http_timeout = (int) $http_timeout;
-		$this->network      = in_array( $network, array( 'mainnet', 'stagenet', 'testnet' ), true ) ? $network : 'mainnet';
-		$this->cn           = new Cryptonote( $this->network );
+		if ( ! in_array( $network, array( 'mainnet', 'stagenet', 'testnet' ), true ) ) {
+			throw new \InvalidArgumentException( 'invalid-network' );
+		}
+		$this->network      = $network;
+		$this->cn           = new ReceiverCryptonote( $this->network );
 	}
 
 	/** Apply one budget across tip lookup, acquisition, detection and canonical validation. */
@@ -152,16 +153,11 @@ class Scanner {
 		$timeout_ms = max( 1, (int) ceil( $timeout * 1000 ) );
 		$curl_available = function_exists( 'curl_init' ) && ! ( defined( 'XMRPAY_TESTING_NO_CURL' ) && XMRPAY_TESTING_NO_CURL );
 		if ( $curl_available ) {
-			if ( ! isset( $this->curl_handles[$index] ) ) {
-				$this->curl_handles[$index] = curl_init();
-			}
-			$ch = $this->curl_handles[$index];
-			curl_reset( $ch );
+			$ch = curl_init( $url );
 			$raw = '';
 			$oversized = false;
 			curl_setopt_array( $ch, array(
-				CURLOPT_URL => $url,
-				CURLOPT_WRITEFUNCTION => static function ( $handle, $chunk ) use ( &$raw, &$oversized ) {
+				CURLOPT_WRITEFUNCTION => function ( $handle, $chunk ) use ( &$raw, &$oversized ) {
 					if ( strlen( $raw ) + strlen( $chunk ) > 4 * 1024 * 1024 ) { $oversized = true; return 0; }
 					$raw .= $chunk;
 					return strlen( $chunk );
@@ -191,7 +187,9 @@ class Scanner {
 
 			if ( false === $result ) {
 				if ( $oversized ) { $this->set_node_error( 'response-too-large', $index, $node ); return null; }
-				$this->set_node_error( 28 === $errno ? 'timeout' : 'node-unreachable', $index, $node );
+				$unavailable = $this->two_of_three_fallback && $code === 0 && $raw === '' && in_array( $errno, array( 6, 7, 28 ), true );
+				$reason = 28 === $errno ? 'timeout' : 'node-unreachable';
+				$this->set_node_error( $unavailable ? 'connection-unavailable' : $reason, $index, $node );
 				return null;
 			}
 			if ( $code < 200 || $code >= 300 ) {
@@ -226,7 +224,13 @@ class Scanner {
 		$started = microtime( true );
 		$stream = @fopen( $url, 'rb', false, $ctx );
 		if ( false === $stream ) {
-			$this->set_node_error( microtime( true ) - $started >= $timeout ? 'timeout' : 'node-unreachable', $index, $node );
+			$reason = microtime( true ) - $started >= $timeout ? 'timeout' : 'node-unreachable';
+			// Streams also fail here on TLS validation and policy errors; only explicit connection failures qualify.
+			$message = error_get_last()['message'] ?? '';
+			if ( $this->two_of_three_fallback && preg_match( '/(?:Connection refused|Connection timed out|Network is unreachable|No route to host)\s*$/i', $message ) ) {
+				$reason = 'connection-unavailable';
+			}
+			$this->set_node_error( $reason, $index, $node );
 			return null;
 		}
 		stream_set_blocking( $stream, false );
@@ -294,7 +298,14 @@ class Scanner {
 		return 'http-error';
 	}
 
+	protected function is_wp_connection_failure( $error ) {
+		if ( ! is_object( $error ) || ! method_exists( $error, 'get_error_code' ) || $error->get_error_code() !== 'http_request_failed'
+			|| ! method_exists( $error, 'get_error_message' ) ) { return false; }
+		return (bool) preg_match( '/^cURL error (?:[67]:|28: (?:Connection timed out|Failed to connect|Resolving timed out))/i', $error->get_error_message() );
+	}
+
 	private function wp_error_code( $error ) {
+		if ( $this->two_of_three_fallback && $this->is_wp_connection_failure( $error ) ) { return 'connection-unavailable'; }
 		$code = method_exists( $error, 'get_error_code' ) ? strtolower( (string) $error->get_error_code() ) : '';
 		return false !== strpos( $code, 'timeout' ) ? 'timeout' : 'node-unreachable';
 	}
@@ -305,6 +316,12 @@ class Scanner {
 	}
 
 	public function fetch_txs( $txids ) {
+		$rows = $this->read_txs( $txids );
+		if ( $this->watch_nodes !== null && $rows === null ) { $this->watch_read_failed = true; }
+		return $rows;
+	}
+
+	private function read_txs( $txids ) {
 		$txids = array_values( array_filter( (array) $txids ) );
 		if ( ! $txids ) { return array(); }
 		$wanted = array();
@@ -326,9 +343,8 @@ class Scanner {
 		$body = array( 'txs_hashes' => $txids, 'decode_as_json' => true );
 		$responses = array();
 		if ( count( $this->nodes ) > 1 ) {
-
-			foreach ( $this->nodes as $index => $node ) {
-				$responses[] = $this->acquire_rpc( $node, $index, '/get_transactions', $body );
+			foreach ( $this->watch_nodes ?? $this->nodes as $index => $node ) {
+				$responses[$index] = $this->acquire_rpc( $node, $index, '/get_transactions', $body );
 			}
 		} else {
 			$responses[] = $this->node_rpc( '/get_transactions', $body, 'txs' );
@@ -337,16 +353,21 @@ class Scanner {
 		$result = null;
 		foreach ( $responses as $index => $resp ) {
 			if ( ! is_array( $resp ) || ! isset( $resp['txs'] ) || ! is_array( $resp['txs'] ) || count( $resp['txs'] ) !== count( $txids ) ) { return null; }
+			if ( $this->watch_nodes !== null && ( ( $resp['status'] ?? null ) !== 'OK' || isset( $resp['error'] ) || ! empty( $resp['missed_tx'] ) ) ) { return null; }
 			$remaining = $wanted;
 			$rows = array();
 			$evidence = array();
 			foreach ( $resp['txs'] as $tx ) {
-				if ( ! is_array( $tx ) ) { return null; }
-				$hash = strtolower( (string) ( $tx['tx_hash'] ?? '' ) );
+				if ( ! is_array( $tx ) || ! is_string( $tx['tx_hash'] ?? null ) || ! is_string( $tx['as_json'] ?? null ) ) { return null; }
+				if ( $this->watch_nodes !== null && ( ! is_int( $tx['block_height'] ?? null )
+					|| ! is_bool( $tx['in_pool'] ?? null ) || ! is_bool( $tx['double_spend_seen'] ?? null ) ) ) { return null; }
+				$hash = strtolower( $tx['tx_hash'] );
 				if ( ! isset( $remaining[ $hash ] ) ) { return null; }
-				$asjson = isset( $tx['as_json'] ) ? json_decode( $tx['as_json'], true ) : null;
+				$asjson = json_decode( $tx['as_json'], true );
 				if ( ! is_array( $asjson ) || ! isset( $asjson['extra'], $asjson['vout'] )
 					|| ! is_array( $asjson['extra'] ) || ! is_array( $asjson['vout'] ) ) { return null; }
+				if ( $this->watch_nodes !== null && ( ! is_int( $asjson['version'] ?? null ) || ! is_int( $asjson['unlock_time'] ?? null )
+					|| ! is_array( $asjson['vin'] ?? null ) ) ) { return null; }
 				unset( $remaining[ $hash ] );
 				$asjson['_txid'] = $hash;
 				$asjson['_block_height'] = isset( $tx['block_height'] ) ? (int) $tx['block_height'] : null;
@@ -364,7 +385,9 @@ class Scanner {
 					$asjson['rct_signatures']['outPk'] ?? ( $asjson['rctsig_prunable']['outPk'] ?? array() ),
 				);
 			}
-			if ( null !== $baseline && $evidence != $baseline ) {
+			ksort( $evidence );
+			if ( $this->watch_nodes !== null ) { $evidence = self::canonical_evidence( $evidence ); }
+			if ( null !== $baseline && ( $this->watch_nodes !== null ? $evidence !== $baseline : $evidence != $baseline ) ) {
 				$this->set_node_error( 'node-disagreement', $index, $this->nodes[$index] );
 				return null;
 			}
@@ -382,20 +405,32 @@ class Scanner {
 		return $txs[0];
 	}
 
-	public function verify_keys( $address, $view_key ) {
+	private function primary_keys( $address ) {
+		$prefix = array( 'mainnet' => '12', 'stagenet' => '18', 'testnet' => '35' );
 		try {
-			$dec = $this->cn->decode_address( $address );
+			$decoded = $this->cn->decode_address( $address );
+			if ( $decoded['networkByte'] !== $prefix[ $this->network ] ) { return null; }
+			$curve = new Carrot\Ed25519Fast();
+			$curve->decode_subgroup( hex2bin( $decoded['spendKey'] ) );
+			$curve->decode_subgroup( hex2bin( $decoded['viewKey'] ) );
+			return $decoded;
 		} catch ( \Throwable $e ) {
-			return array( 'address_valid' => false, 'key_match' => false );
+			return null;
 		}
-		if ( empty( $dec['viewKey'] ) || empty( $dec['spendKey'] ) ) {
-			return array( 'address_valid' => false, 'key_match' => false );
-		}
-		$derived = '';
-		try { $derived = $this->cn->pk_from_sk( trim( (string) $view_key ) ); } catch ( \Throwable $e ) { $derived = ''; }
+	}
+
+	private function view_key_matches( $key, $public_key ) {
+		if ( ! preg_match( '/\A[0-9a-f]{64}\z/', $key ) || $key === str_repeat( '0', 64 ) ) { return false; }
+		// The raw scalar also enters the subaddress hash. Reject noncanonical aliases before deriving it.
+		return hash_equals( $key, $this->cn->sc_reduce( $key ) )
+			&& hash_equals( $public_key, $this->cn->pk_from_sk( $key ) );
+	}
+
+	public function verify_keys( $address, $view_key ) {
+		$keys = $this->primary_keys( $address );
 		return array(
-			'address_valid' => true,
-			'key_match'     => '' !== $derived && hash_equals( strtolower( (string) $dec['viewKey'] ), strtolower( $derived ) ),
+			'address_valid' => null !== $keys,
+			'key_match'     => null !== $keys && $this->view_key_matches( strtolower( trim( (string) $view_key ) ), $keys['viewKey'] ),
 		);
 	}
 
@@ -508,18 +543,28 @@ class Scanner {
 	}
 
 	private function block_tx_hashes( $height ) {
+		$hashes = $this->read_block( $height );
+		if ( $this->watch_nodes !== null && $hashes === null ) { $this->watch_read_failed = true; }
+		return $hashes;
+	}
+
+	private function read_block( $height ) {
 		$this->last_block_hash = null;
 		$this->last_previous_hash = null;
 		$body = array( 'jsonrpc' => '2.0', 'id' => '0', 'method' => 'get_block', 'params' => array( 'height' => (int) $height ) );
 		$expected = null;
-		foreach ( $this->nodes as $index => $node ) {
+		foreach ( $this->watch_nodes ?? $this->nodes as $index => $node ) {
 			$resp = $this->acquire_rpc( $node, $index, '/json_rpc', $body );
+			if ( $this->watch_nodes !== null && ( isset( $resp['error'] ) || ( $resp['result']['status'] ?? null ) !== 'OK' ) ) { return null; }
 			$result = $resp['result'] ?? null;
 			if ( ! is_array( $result ) ) { return null; }
 
 			$block = isset( $result['json'] ) && is_string( $result['json'] ) ? json_decode( $result['json'], true ) : null;
 			$list = $result['tx_hashes'] ?? ( $block['tx_hashes'] ?? null );
 			if ( ! is_array( $list ) ) { return null; }
+			if ( $this->watch_nodes !== null && ( array_values( $list ) !== $list
+				|| ( array_key_exists( 'json', $result ) && ! is_array( $block ) )
+				|| ( isset( $block['tx_hashes'] ) && $block['tx_hashes'] !== $list ) ) ) { return null; }
 			$header = $result['block_header'] ?? array();
 			if ( ! is_array( $header ) || ! isset( $header['hash'], $header['prev_hash'], $header['height'] ) ) {
 				return null;
@@ -532,6 +577,7 @@ class Scanner {
 					return null;
 				}
 			}
+			if ( $this->watch_nodes !== null && ( ! is_bool( $header['orphan_status'] ?? null ) || ! is_int( $header['num_txes'] ?? null ) ) ) { return null; }
 			if ( ! empty( $header['orphan_status'] )
 				|| ( isset( $header['num_txes'] ) && $header['num_txes'] !== count( $list ) ) ) { return null; }
 			$sorted = array();
@@ -540,8 +586,9 @@ class Scanner {
 				$sorted[] = strtolower( $hash );
 			}
 			if ( count( array_unique( $sorted ) ) !== count( $sorted ) ) { return null; }
+			$ordered = $sorted;
 			sort( $sorted );
-			$evidence = array( $header['hash'] ?? null, $sorted, $header['prev_hash'] ?? null );
+			$evidence = array( strtolower( $header['hash'] ), $this->watch_nodes === null ? $sorted : $ordered, strtolower( $header['prev_hash'] ) );
 			if ( null !== $expected && $evidence !== $expected ) {
 				$this->set_node_error( 'node-disagreement', $index, $node );
 				return null;
@@ -553,7 +600,78 @@ class Scanner {
 		return $sorted;
 	}
 
+	/** Bound a preflight probe so an absent third endpoint cannot consume the entire scan budget. */
+	private function watch_probe( $node, $index ) {
+		$this->reset_node_error();
+		if ( $this->remaining_time() <= 0 ) { return null; }
+		$deadline = $this->deadline;
+		if ( $deadline !== null ) {
+			$this->deadline = hrtime( true ) / 1000000000 + $this->remaining_time() / 6;
+		}
+		try {
+			return $this->node_rpc_get_one( $node, $index, '/get_info' );
+		} finally {
+			$this->deadline = $deadline;
+		}
+	}
+
+	/** Pin the responders and their common chain anchor for this pass. */
+	private function watch_snapshot() {
+		$responders = array();
+		$heads = array();
+		foreach ( $this->nodes as $index => $node ) {
+			$info = $this->watch_probe( $node, $index );
+			if ( $info === null && $this->last_node_error['code'] === 'connection-unavailable' && ! $this->budget_exhausted() ) {
+				continue;
+			}
+			if ( ! is_array( $info ) || isset( $info['error'] ) || $this->budget_exhausted() ) { return null; }
+			$status = $this->node_health_status( $info );
+			if ( ! in_array( $status, array( 'ready', 'offline', 'syncing' ), true ) || $info['top_block_hash'] === str_repeat( '0', 64 ) ) {
+				$this->set_node_error( $status === 'wrong-network' ? $status : 'invalid-response', $index, $node );
+				return null;
+			}
+			$height = $info['height'];
+			$hash = strtolower( $info['top_block_hash'] );
+			if ( isset( $heads[$height] ) && $heads[$height] !== $hash ) {
+				$this->set_node_error( 'node-disagreement', $index, $node );
+				return null;
+			}
+			$heads[$height] = $hash;
+			$responders[$index] = $node;
+		}
+		if ( count( $responders ) < 2 ) { return null; }
+		$this->watch_nodes = $responders;
+		$this->reset_node_error();
+		$height = min( array_keys( $heads ) );
+		if ( $this->block_tx_hashes( $height - 1 ) === null ) { return null; }
+		if ( $this->last_block_hash !== $heads[$height] ) {
+			$index = key( $responders );
+			$this->set_node_error( 'node-disagreement', $index, $responders[$index] );
+			return null;
+		}
+		return array( 'height' => $height, 'hash' => $this->last_block_hash, 'nodes' => array_keys( $responders ) );
+	}
+
+	private function watch_witnesses( $indices ) {
+		$authorities = $this->authorities;
+		sort( $authorities, SORT_STRING );
+		// Opaque identifiers bind progress to this configured network and authority set, without storing URLs.
+		$policy = json_encode( array( $this->network, $authorities ) );
+		$witnesses = array();
+		foreach ( $indices as $i ) { $witnesses[] = hash( 'sha256', $policy . ':' . $this->authorities[$i] ); }
+		sort( $witnesses, SORT_STRING );
+		return $witnesses;
+	}
+
 	public function tip_height() {
+		if ( $this->two_of_three_fallback ) {
+			try {
+				$snapshot = $this->watch_snapshot();
+				return $snapshot['height'] ?? null;
+			} finally {
+				$this->watch_nodes = null;
+			}
+		}
 
 		$heights = array();
 		$this->reset_node_error();
@@ -666,32 +784,26 @@ class Scanner {
 		$shared_secret = $this->cn->derivation_to_scalar( $derivation, $i );
 		$mask_hash = $this->cn->hash_to_scalar( $shared_secret );
 		$amount_hash = $this->cn->hash_to_scalar( $mask_hash );
-		$mask = gmp_mod( gmp_sub( $encoded_mask, $ed->decodeint( hex2bin( $mask_hash ) ) ), $ed->l );
-		$amount = gmp_mod( gmp_sub( $encoded_amount, $ed->decodeint( hex2bin( $amount_hash ) ) ), $ed->l );
-		if ( gmp_cmp( $amount, '18446744073709551615' ) > 0 ) {
+		$mask = \xmrpay_scalar_difference( hex2bin( $ecdh['mask'] ), hex2bin( $mask_hash ) );
+		$amount = \xmrpay_scalar_difference( hex2bin( $ecdh['amount'] ), hex2bin( $amount_hash ) );
+		if ( ! hash_equals( str_repeat( "\0", 24 ), substr( $amount, 8 ) ) ) {
 			throw new \UnexpectedValueException( 'Legacy RingCT amount exceeds uint64' );
 		}
-		return array( 'amount_atomic' => gmp_strval( $amount ), 'mask' => $mask );
+		return array( 'amount_atomic' => Carrot\Enote::amount_from_bytes( substr( $amount, 0, 8 ) ), 'mask' => $mask );
 	}
 
 	public function check_commitment( $amount_atomic, $derivation, $i, $commitment_hex ) {
 		if ( '' === (string) $commitment_hex || null === $commitment_hex ) {
 			return false;
 		}
-		$ed   = $this->cn_ed();
 		$sk   = $this->cn->derivation_to_scalar( $derivation, $i );
 		$mask = $this->cn->hash_to_scalar( bin2hex( 'commitment_mask' ) . $sk );
-		return $this->check_commitment_with_mask( $amount_atomic, $ed->decodeint( hex2bin( $mask ) ), $commitment_hex );
+		return $this->check_commitment_with_mask( $amount_atomic, hex2bin( $mask ), $commitment_hex );
 	}
 
 	private function check_commitment_with_mask( $amount_atomic, $mask, $commitment_hex ) {
-		$ed   = $this->cn_ed();
-		$H    = $ed->decodepoint( hex2bin( self::H_POINT ) );
-		$aH   = ( '0' === (string) $amount_atomic ) ? array( 0, 1 ) : $ed->scalarmult( $H, gmp_init( $amount_atomic, 10 ) );
-
-		$mG   = $ed->scalarmult_base( $mask );
-		$C    = bin2hex( $ed->encodepoint( $ed->edwards( $aH, $mG ) ) );
-		return hash_equals( strtolower( (string) $commitment_hex ), strtolower( $C ) );
+		$commitment = Carrot\Enote::amount_commitment( $amount_atomic, $mask );
+		return hash_equals( strtolower( (string) $commitment_hex ), bin2hex( $commitment ) );
 	}
 	private function cn_ed() {
 
@@ -735,13 +847,20 @@ class Scanner {
 		return $matches ? $matches[0] : null;
 	}
 
-	/** Recognize every classic output without losing its individual identity. */
+	/** Recognize every legacy or Carrot output without losing its individual identity. */
 	public function detect_all_in_tx( $tx, $address, $view_key ) {
 		$this->unsupported_outputs = 0;
 		if ( $this->budget_exhausted() ) { return array(); }
 		$dec = $this->cn->decode_address( $address );
 		if ( empty( $dec['spendKey'] ) ) { return array(); }
-		return $this->detect_outputs( $tx, array( $dec['spendKey'] => null ), $view_key, false );
+		$targets = array( $dec['spendKey'] => $this->scan_target( $address, $dec, null ) );
+		return $this->detect_outputs( $tx, $targets, $view_key, false );
+	}
+
+	private function scan_target( $address, $decoded, $key ) {
+		$network_byte = strtolower( $decoded['networkByte'] ?? '' );
+		return array( 'address' => $address, 'key' => $key, 'network_byte' => $network_byte,
+			'subaddress' => in_array( $network_byte, array( '2a', '24', '3f' ), true ) );
 	}
 
 	private function detect_outputs( $tx, $targets, $view_key, $multiple ) {
@@ -753,9 +872,19 @@ class Scanner {
 		$outpk = $tx['rct_signatures']['outPk'] ?? ( $tx['rctsig_prunable']['outPk'] ?? array() );
 		$matches = array();
 		$derivations = array();
+		$carrot_count = 0;
+		foreach ( $vout as $output ) {
+			if ( isset( $output['target']['carrot_v1'] ) ) { $carrot_count++; }
+		}
+		if ( $carrot_count ) {
+			$chunk = $this->carrot_chunk( $tx, $targets, $view_key, $multiple, 0, function () { return ! $this->budget_exhausted(); } );
+			if ( ! $chunk['complete'] || ! $chunk['readable'] ) { return array(); }
+			$matches = $chunk['matches'];
+		}
 		for ( $i = 0; $i < count( $vout ); $i++ ) {
 			if ( $this->budget_exhausted() ) { return array(); }
 			$t       = ( isset( $vout[ $i ]['target'] ) && is_array( $vout[ $i ]['target'] ) ) ? $vout[ $i ]['target'] : array();
+			if ( isset( $t['carrot_v1'] ) ) { continue; }
 			$out_key = isset( $t['key'] ) ? $t['key'] : ( isset( $t['tagged_key']['key'] ) ? $t['tagged_key']['key'] : null );
 			if ( ! is_string( $out_key ) || count( $t ) !== 1 ) { $this->unsupported_outputs++; continue; }
 			$candidates = array();
@@ -781,11 +910,11 @@ class Scanner {
 				}
 				if ( ! $owned ) { continue; }
 				if ( $selected_derivation !== null ) {
-					if ( $selected_target !== $targets[$spend] ) { $ambiguous = true; break; }
+					if ( $selected_target !== $targets[$spend]['key'] ) { $ambiguous = true; break; }
 					continue;
 				}
 				$selected_derivation = $derivation;
-				$selected_target = $targets[$spend];
+				$selected_target = $targets[$spend]['key'];
 				if ( ! $multiple ) { break; }
 			}
 			if ( $ambiguous ) { $this->unsupported_outputs++; continue; }
@@ -824,28 +953,59 @@ class Scanner {
 			}
 			if ( $multiple ) { $matches[count( $matches ) - 1]['_target_key'] = $selected_target; }
 		}
+		if ( $carrot_count && $this->unsupported_outputs ) { return array(); }
 		usort( $matches, function ( $a, $b ) { return $a['output_index'] <=> $b['output_index']; } );
 		return $this->budget_exhausted() ? array() : $matches;
 	}
 
 	private function recover_spend_key( $out_key, $derivation, $index ) {
 		if ( ! preg_match( '/^[0-9a-f]{64}$/D', $out_key ) ) { return null; }
-		$ed = $this->cn_ed();
-		$output = $ed->decodepoint( hex2bin( $out_key ) );
 		$scalar = $this->cn->derivation_to_scalar( $derivation, $index );
-		$point = $ed->scalarmult_base( $ed->decodeint( hex2bin( $scalar ) ) );
-		// Monero derive_subaddress_public_key: D = P - Hs(derivation || index)G.
-		$point[0] = gmp_sub( $ed->q, $point[0] );
-		return bin2hex( $ed->encodepoint( $ed->edwards( $output, $point ) ) );
+		return bin2hex( \xmrpay_ed_offset( hex2bin( $scalar ), ReceiverCryptonote::classic_point( $out_key ), true ) );
 	}
 
-	/** Classic detection is atomic; block scans resume between transactions. */
-	private function scan_transaction_chunk( $tx, $address, $view_key, $targets = null ) {
+	private function scan_transaction_chunk( $tx, $address, $view_key, $start_output, $acquisition_end, $targets ) {
 		$this->unsupported_outputs = 0;
 		$vout = $tx['vout'] ?? array();
-		$matches = $targets === null ? $this->detect_all_in_tx( $tx, $address, $view_key )
-			: $this->detect_outputs( $tx, $targets, $view_key, true );
-		return array( 'matches' => $matches, 'complete' => true, 'next_output' => count( $vout ), 'readable' => $this->unsupported_outputs === 0 );
+		$carrot_only = is_array( $vout ) && count( $vout ) > 0;
+		foreach ( $vout as $output ) {
+			if ( ! isset( $output['target']['carrot_v1'] ) ) { $carrot_only = false; break; }
+		}
+		if ( ! $carrot_only ) {
+			$matches = $targets === null ? $this->detect_all_in_tx( $tx, $address, $view_key )
+				: $this->detect_outputs( $tx, $targets, $view_key, true );
+			return array( 'matches' => $matches, 'complete' => true, 'next_output' => count( $vout ), 'readable' => $this->unsupported_outputs === 0 );
+		}
+		try {
+			$multiple = $targets !== null;
+			if ( ! $multiple ) {
+				$decoded = $this->cn->decode_address( $address );
+				$targets = array( $decoded['spendKey'] => $this->scan_target( $address, $decoded, null ) );
+			}
+			return $this->carrot_chunk( $tx, $targets, $view_key, $multiple, $start_output,
+				function () use ( $acquisition_end ) { return ! $this->budget_exhausted() && hrtime( true ) / 1000000000 < $acquisition_end; } );
+		} catch ( \Throwable $error ) {
+			$this->unsupported_outputs = count( $vout );
+			return array( 'matches' => array(), 'complete' => false, 'next_output' => $start_output, 'readable' => false );
+		}
+	}
+
+	private function carrot_chunk( $tx, $targets, $view_key, $multiple, $start_output, $can_continue ) {
+		$spends = array();
+		foreach ( $targets as $spend => $target ) { $spends[$spend] = $target['subaddress']; }
+		$detector = new CarrotScanner( $this->carrot_revision );
+		$result = $detector->scan_targets_chunk( $tx, $spends, trim( (string) $view_key ), $start_output, $can_continue );
+		$matches = array();
+		foreach ( $result['matches'] as $match ) {
+			$target = $targets[$match['_spend_key']];
+			unset( $match['_spend_key'] );
+			if ( ! $this->carrot_payment_id_matches( $target['address'], $target['network_byte'], $match ) ) { continue; }
+			if ( $multiple ) { $match['_target_key'] = $target['key']; }
+			$matches[] = $match;
+		}
+		$result['matches'] = $matches;
+		if ( ! $result['readable'] ) { $this->unsupported_outputs = count( $tx['vout'] ); }
+		return $result;
 	}
 
 	private static function canonical_evidence( $value ) {
@@ -862,6 +1022,17 @@ class Scanner {
 			$tx['unlock_time'] ?? 0, $tx['_block_height'] ?? null, ! empty( $tx['_in_pool'] ), ! empty( $tx['_double_spend_seen'] ) );
 		$json = json_encode( self::canonical_evidence( $evidence ), JSON_PRESERVE_ZERO_FRACTION );
 		return $json === false ? null : hash( 'sha256', $json );
+	}
+
+	private function carrot_payment_id_matches( $address, $network_byte, $match ) {
+		if ( ! in_array( $network_byte, array( '13', '19', '36' ), true ) ) { return true; }
+		try {
+			$decoded = ( new \MoneroIntegrations\MoneroPhp\base58() )->decode( $address );
+		} catch ( \Throwable $e ) {
+			return false;
+		}
+		if ( 154 !== strlen( $decoded ) || ! isset( $match['payment_id'] ) ) { return false; }
+		return hash_equals( substr( $decoded, 130, 16 ), bin2hex( $match['payment_id'] ) );
 	}
 
 
@@ -889,6 +1060,9 @@ class Scanner {
 			'out_key'       => isset( $m['out_key'] ) ? $m['out_key'] : '',
 			'commitment_ok' => $m['commitment_ok'],
 			'commitment_present' => ! empty( $m['commitment_present'] ),
+			'carrot'        => ! empty( $m['carrot'] ),
+			'janus_ok'      => ! empty( $m['janus_ok'] ),
+			'payment_id'    => isset( $m['payment_id'] ) ? bin2hex( $m['payment_id'] ) : '',
 			'reason'        => 'ok',
 		);
 		if ( $require_commitment && empty( $m['commitment_ok'] ) ) {
@@ -899,13 +1073,27 @@ class Scanner {
 		return $result;
 	}
 
+	private static function subaddress_index( $value ) {
+		if ( ! is_int( $value ) && ! ( is_string( $value ) && preg_match( '/\A[0-9]+\z/', $value ) ) ) {
+			return null;
+		}
+		if ( $value < 0 || $value > min( 4294967295, PHP_INT_MAX ) ) { return null; }
+		return (int) $value;
+	}
+
 	public function subaddress( $major, $minor, $view_key, $primary_address ) {
-		$dec = $this->cn->decode_address( $primary_address );
-		if ( empty( $dec['spendKey'] ) ) { return null; }
-		if ( 0 === (int) $major && 0 === (int) $minor ) {
+		$major = self::subaddress_index( $major );
+		$minor = self::subaddress_index( $minor );
+		if ( null === $major || null === $minor ) { return null; }
+		$dec = $this->primary_keys( $primary_address );
+		$view_key = strtolower( trim( (string) $view_key ) );
+		if ( ! $dec || ! $this->view_key_matches( $view_key, $dec['viewKey'] ) ) {
+			return null;
+		}
+		if ( 0 === $major && 0 === $minor ) {
 			return array( 'address' => $primary_address, 'spend_pub' => $dec['spendKey'] );
 		}
-		$addr = $this->cn->generate_subaddress( (int) $major, (int) $minor, $view_key, $dec['spendKey'] );
+		$addr = $this->cn->generate_subaddress( $major, $minor, $view_key, $dec['spendKey'] );
 		$sdec = $this->cn->decode_address( $addr );
 		return array( 'address' => $addr, 'spend_pub' => isset( $sdec['spendKey'] ) ? $sdec['spendKey'] : '' );
 	}
@@ -944,7 +1132,7 @@ class Scanner {
 			if ( array_key_exists( $spend, $targets ) ) {
 				throw new \InvalidArgumentException( 'Duplicate wallet scan spend key.' );
 			}
-			$targets[$spend] = $key;
+			$targets[$spend] = $this->scan_target( $address, $decoded, $key );
 		}
 		if ( isset( $opts['partial_block'] ) ) { throw new \InvalidArgumentException( 'Use individual partial blocks for a wallet scan.' ); }
 		$partials = $opts['partial_blocks'] ?? array();
@@ -970,6 +1158,9 @@ class Scanner {
 				if ( $individual['scanned_to'] >= $failure['scanned_to'] ) {
 					$individual['scanned_to'] = $failure['scanned_to'];
 					$individual['checkpoint'] = $failure['checkpoint'];
+				}
+				if ( $individual['checkpoint'] !== null && CarrotScanner::BETA_3_1 !== $this->carrot_revision ) {
+					$individual['checkpoint']['carrot_revision'] = $this->carrot_revision;
 				}
 				$individual['matches'] = $failure['matches'];
 				$individual['unsupported_outputs'] = $failure['unsupported_outputs'];
@@ -1025,7 +1216,13 @@ class Scanner {
 		$this->set_time_budget( $budget );
 		if ( $previous_deadline !== null ) { $this->deadline = min( $this->deadline, $previous_deadline ); }
 		try {
-			$result = $this->scan_all_budgeted( $address, $view_key, $from_height, $to_height, $opts, $targets );
+			if ( $this->two_of_three_fallback ) {
+				$result = $this->watch_scan( $address, $view_key, $from_height, $to_height, $opts, $targets );
+			} elseif ( isset( $opts['checkpoint']['watch_cohort'] ) || isset( $opts['partial_block']['watch_cohort'] ) ) {
+				$result = $this->watch_restart( $opts, $from_height );
+			} else {
+				$result = $this->scan_all_budgeted( $address, $view_key, $from_height, $to_height, $opts, $targets );
+			}
 			$result['budget_exhausted'] = $this->budget_exhausted();
 			if ( ! empty( $result['checkpoint_error'] ) ) { unset( $result['partial_block'] ); }
 			if ( $result['budget_exhausted'] ) {
@@ -1035,10 +1232,61 @@ class Scanner {
 				unset( $result['partial_block'] );
 				$result['checkpoint_error'] = 'budget-exhausted';
 			}
+			// Historical beta cursors have no revision field.
+			if ( CarrotScanner::BETA_3_1 !== $this->carrot_revision ) {
+				foreach ( array( 'checkpoint', 'partial_block' ) as $cursor ) {
+					if ( isset( $result[ $cursor ] ) ) { $result[ $cursor ]['carrot_revision'] = $this->carrot_revision; }
+				}
+			}
 			return $this->scan_diagnostics( $result, (int) $from_height, (int) $to_height );
 		} finally {
 			$this->deadline = $previous_deadline;
+			$this->watch_nodes = null;
+			$this->watch_read_failed = false;
 		}
+	}
+
+	private function watch_restart( $opts, $from ) {
+		return array( 'matches' => array(), 'scanned_to' => $from - 1, 'checkpoint' => null, 'unsupported_outputs' => 0,
+			'reorg_detected' => false, 'rescan_required' => true, 'scan_status' => 'node-policy-changed',
+			'rescan_from' => $opts['restore_height'] ?? null );
+	}
+
+	private function watch_scan( $address, $view_key, $from, $to, $opts, $targets ) {
+		$unavailable = array( 'matches' => array(), 'scanned_to' => $from - 1, 'checkpoint' => null,
+			'unsupported_outputs' => 0, 'reorg_detected' => false, 'checkpoint_error' => 'unavailable' );
+		$this->watch_read_failed = false;
+		$start = $this->watch_snapshot();
+		if ( $start === null || $to >= $start['height'] || ( $opts['tip'] ?? 0 ) > $start['height'] ) { return $unavailable; }
+		$opts['tip'] = $opts['tip'] ?? $start['height'];
+		$witnesses = $this->watch_witnesses( $start['nodes'] );
+		foreach ( array( 'checkpoint', 'partial_block' ) as $key ) {
+			if ( ! isset( $opts[$key] ) ) { continue; }
+			$prior = $opts[$key]['watch_cohort'] ?? null;
+			if ( ! is_array( $prior ) || count( $prior ) > 3 || count( array_filter( $prior, 'is_string' ) ) !== count( $prior ) ) {
+				return $this->watch_restart( $opts, $from );
+			}
+			// Retain only witnesses that have covered every window since this invoice was first scanned.
+			$witnesses = array_values( array_intersect( $witnesses, $prior ) );
+			if ( count( $witnesses ) < 2 ) { return $this->watch_restart( $opts, $from ); }
+		}
+		$result = $this->scan_all_budgeted( $address, $view_key, $from, $to, $opts, $targets );
+		if ( $this->watch_read_failed || ( $result['scan_status'] ?? null ) === 'inconsistent-data' ) {
+			return $unavailable + array( 'node_error' => $result['node_error'] ?? $this->last_node_error() );
+		}
+
+		// A returning or disappearing endpoint requires a new pass over the same window.
+		$end = $this->watch_snapshot();
+		if ( $end === null || $end['nodes'] !== $start['nodes'] || $end['height'] < $start['height'] ) { return $unavailable; }
+		if ( $end['height'] !== $start['height'] && $this->block_tx_hashes( $start['height'] - 1 ) === null ) { return $unavailable; }
+		if ( $this->last_block_hash !== $start['hash'] ) { return $unavailable; }
+		foreach ( array( 'checkpoint', 'partial_block' ) as $key ) {
+			if ( isset( $result[$key] ) ) { $result[$key]['watch_cohort'] = $witnesses; }
+		}
+		foreach ( $result['_target_failures'] ?? array() as $key => $failure ) {
+			if ( isset( $failure['checkpoint'] ) ) { $result['_target_failures'][$key]['checkpoint']['watch_cohort'] = $witnesses; }
+		}
+		return $result;
 	}
 
 	private function scan_diagnostics( $result, $from, $to ) {
@@ -1061,12 +1309,19 @@ class Scanner {
 		return $result;
 	}
 
-	private function scan_all_budgeted( $address, $view_key, $from_height, $to_height, $opts, $targets = null ) {
+	private function scan_all_budgeted( $address, $view_key, $from_height, $to_height, $opts, $targets ) {
 		$max_blocks = isset( $opts['max_blocks'] ) ? max( 1, (int) $opts['max_blocks'] ) : 30;
 		$require = isset( $opts['require_commitment'] ) ? (bool) $opts['require_commitment'] : true;
 		$tip = isset( $opts['tip'] ) ? (int) $opts['tip'] : (int) $to_height;
 		$from = (int) $from_height;
 		$result = array( 'matches' => array(), 'scanned_to' => $from - 1, 'unsupported_outputs' => 0, 'checkpoint' => null, 'reorg_detected' => false );
+		foreach ( array( 'checkpoint', 'partial_block' ) as $cursor ) {
+			if ( isset( $opts[ $cursor ] ) && ( ! is_array( $opts[ $cursor ] )
+				|| ( $opts[ $cursor ]['carrot_revision'] ?? CarrotScanner::BETA_3_1 ) !== $this->carrot_revision ) ) {
+				$result['checkpoint_error'] = 'invalid';
+				return $result;
+			}
+		}
 		$partial = $opts['partial_block'] ?? null;
 		$pending_transaction = is_array( $partial ) ? ( $partial['transaction'] ?? null ) : null;
 		$identity = hash( 'sha256', $address . ':' . $view_key );
@@ -1167,7 +1422,7 @@ class Scanner {
 						$incomplete = true;
 						continue;
 					}
-					$chunk = $this->scan_transaction_chunk( $tx, $address, $view_key, $targets );
+					$chunk = $this->scan_transaction_chunk( $tx, $address, $view_key, $start_output, $acquisition_end, $targets );
 					if ( $this->budget_exhausted() ) { return $result; }
 					$result['unsupported_outputs'] += $this->unsupported_outputs;
 					if ( $this->unsupported_outputs ) { $incomplete = true; }
@@ -1209,7 +1464,9 @@ class Scanner {
 			}
 			foreach ( $result['_target_failures'] ?? array() as $key => $failure ) {
 				if ( $failure['height'] !== $height ) { continue; }
-				$result['_target_failures'][$key]['matches'] = $this->target_matches( array_merge( $result['matches'], $block_matches ), $key );
+				$verified = $result['matches'];
+				if ( $this->watch_nodes === null ) { $verified = array_merge( $verified, $block_matches ); }
+				$result['_target_failures'][$key]['matches'] = $this->target_matches( $verified, $key );
 				$result['_target_failures'][$key]['unsupported_outputs'] = $result['unsupported_outputs'];
 			}
 			// Recheck the canonical header after acquisition; never mix branches in one result.
@@ -1221,7 +1478,8 @@ class Scanner {
 				}
 			}
 			if ( $incomplete ) {
-				$result['matches'] = array_merge( $result['matches'], $block_matches );
+				// Fallback observations must be covered by a durable checkpoint with the same witnesses.
+				if ( $this->watch_nodes === null ) { $result['matches'] = array_merge( $result['matches'], $block_matches ); }
 				return $this->finish_scan( $opts, $result, $acquired, $from );
 			}
 			if ( $paused ) {

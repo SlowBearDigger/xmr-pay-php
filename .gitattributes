@@ -1,5 +1,8 @@
-# Keep the dist tarball (composer require) lean: ship src/ + third-party/ (runtime) only.
-# third-party/ is REQUIRED at runtime (the classmap-autoloaded crypto) — never export-ignore it.
-/tests              export-ignore
-/.gitignore         export-ignore
-/.gitattributes     export-ignore
+# The release archive includes two offline receiver checks. The full suite lives in Git.
+/tests/* export-ignore
+/tests/bootstrap.php -export-ignore
+/tests/carrot-beta3.test.php -export-ignore
+/tests/carrot-scan.test.php -export-ignore
+/tests/TEST-INPUT-NOTICE -export-ignore
+/.gitignore export-ignore
+/.gitattributes export-ignore

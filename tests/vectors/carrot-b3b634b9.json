@@ -1,0 +1,53 @@
+{
+    "main": {
+        "key": "f71601c268a7405d3234e739a59ac29b3af1b03f9258eb3d1ac8804e74136849",
+        "view_tag": "eff4bd",
+        "encrypted_janus_anchor": "548e899d1d4f20c354b9af6272d8e588",
+        "ephemeral": "0704ed5ba59f1200d3689b57aee0cc6f6551c2758d43f3036c10065b9ff2d248",
+        "commitment": "a7ca5b16c149cf5d17579d809dbfc6a1124437a4b3e374d5b400faf16e4f5f50",
+        "encrypted_amount": "d26df8a8c7351cc0",
+        "encrypted_pid": "11c884be9ce3bc9c"
+    },
+    "coinbase": {
+        "key": "167b52fae5d4235077eb84dd012803451ce6192997746891777f3316a146685c",
+        "view_tag": "ce9e1c",
+        "encrypted_janus_anchor": "fb594e0daa3f803f823d2b8f8249b846",
+        "ephemeral": "5484c9ceb130a0d5ad79941fc3fc304dc89bbcf24b8d2784ec73321f23b76a27"
+    },
+    "subaddress": {
+        "key": "4442d947507836bf64a1156631fe3d999f1220e7f3ca8fb501a5f15328f8a9d9",
+        "view_tag": "42ea52",
+        "encrypted_janus_anchor": "7343c8099ab2b30d66a81a9f764e5d74",
+        "ephemeral": "8f72e7275ade7364bbc88c32f4fa02ee01f9f3dd10bc78eb4c619150bca6444c",
+        "commitment": "3e00a1d886a48355251f21f9d7f7777cd93e6314571a4ccb11c6265063fe267d",
+        "encrypted_amount": "422afe860d3e3fa4",
+        "encrypted_pid": "d148b52ed84c9e17"
+    },
+    "integrated": {
+        "key": "38b40d79993f91cbcf29e0236132486f379b8f665ed51c34f8b8f4844c42c595",
+        "view_tag": "c81dc2",
+        "encrypted_janus_anchor": "f9f190553366ca1f0d8b11d0b8b25812",
+        "ephemeral": "727ed9d685a083248d7616b776a17a3f33ac514d791f96e518e734c62433c051",
+        "commitment": "b59f3a04a497529be73bf8dd67f733d7f67618b01dbe57974045473266bd94ac",
+        "encrypted_amount": "f11774996e02e195",
+        "encrypted_pid": "8a859841dee40e09"
+    },
+    "self": {
+        "key": "51ecf6b462d528653150d2ed4060d2438cb703c97c8454326e7639f1237aeccd",
+        "view_tag": "fdd110",
+        "encrypted_janus_anchor": "3a090cd4013de3af06da35be61e012a5",
+        "ephemeral": "123c71fbaf030ac059081c62674e82f864ba1bc2914d5345e6ab576d1abc121c",
+        "commitment": "69be2f9afe8dd3f763c9ada053478f0b0e37f50fd8fd336dcc2234d396d9ab33",
+        "encrypted_amount": "da2f4a793b996a0d",
+        "encrypted_pid": "0000000000000000"
+    },
+    "change": {
+        "key": "2d8ad2e7ffc290b003f29b50fcf055f4ae9d6c753e4cb4a3fe66d042acc855a8",
+        "view_tag": "d33637",
+        "encrypted_janus_anchor": "3ebdcb96db1bdc1de87981fafa5f5e09",
+        "ephemeral": "123c71fbaf030ac059081c62674e82f864ba1bc2914d5345e6ab576d1abc121c",
+        "commitment": "626221218906d4bbe1e7a381e0171dc3e2e41b537075f51c27427e5b13188d6b",
+        "encrypted_amount": "e7fc883864bf54c2",
+        "encrypted_pid": "0000000000000000"
+    }
+}

@@ -1,10 +1,21 @@
 Original XMRPay project code is offered under the root MIT license.
+This experimental package also contains upstream material with retained terms.
 
-The classic runtime includes Monero primitives from monero-integrations/monerophp
-and kornrunner/php-keccak. Their copyright notices remain in third-party/monero;
-complete MIT license copies are in licenses/MIT-MONEROPHP.txt and
-licenses/MIT-KECCAK.txt. Preserve those texts and source headers when distributing
-this package, including the John Judy notice in ed25519.php.
+Declared Carrot adaptations reference The Monero Project's beta 3.1 implementation,
+including work on the Carrot protocol by jeffro256:
+https://github.com/jeffro256/carrot
+https://github.com/seraphis-migration/monero/tree/b13ab0cabadeb301b2ce5282b077945e9ab3a7ba
+The applicable Monero BSD-3 notice is in licenses/BSD-3-MONERO.txt.
 
-See third-party/monero/ATTRIBUTION.md for the source comparison and license pins.
-This notice applies to this classic runtime, not earlier experimental archives.
+The BLAKE2b port references tevador's Monero implementation and its original
+Argon2 source attribution. See licenses/BLAKE2B-UPSTREAM-NOTICES.txt.
+
+Legacy primitive notices remain in third-party/monero. Full license copies for
+monerophp and kornrunner/php-keccak are provided under licenses/.
+
+The native receiver uses the upstream mx25519 shared library from tevador,
+commit 420ccc2f5012ee1f8e02c1976e89620e1b0959f6, under LGPLv3.
+The library is dynamically linked and replaceable. Its notices and the full
+LGPLv3 and GPLv3 texts accompany the local binary distribution. The native
+receiver also compiles Monero crypto-ops under the original BSD terms above
+and links the system libsodium. See native/README.md for source and build details.

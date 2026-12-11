@@ -1,21 +1,48 @@
 {
     "name": "slowbeardigger/xmr-pay",
-    "description": "Monero payment verification in PHP using a private view key and configured nodes. Includes amount, state and payment aggregation helpers.",
+    "description": "Experimental PHP extension-backed Monero payment verification with legacy and Carrot beta 3.1 receipt scanning, exact amounts and invoice settlement.",
     "type": "library",
     "license": "MIT",
-    "keywords": ["monero", "xmr", "payments", "non-custodial", "view-key", "cryptocurrency", "payment-gateway", "serverless"],
+    "keywords": [
+        "monero",
+        "xmr",
+        "payments",
+        "non-custodial",
+        "view-key",
+        "cryptocurrency",
+        "payment-gateway",
+        "serverless"
+    ],
     "homepage": "https://github.com/SlowBearDigger/xmr-pay-php",
     "authors": [
-        { "name": "SlowBearDigger" }
+        {
+            "name": "SlowBearDigger"
+        }
     ],
     "require": {
         "php": ">=7.4",
         "ext-gmp": "*",
         "ext-bcmath": "*",
-        "ext-mbstring": "*"
+        "ext-mbstring": "*",
+        "ext-xmrpay_receiver": "*"
     },
     "autoload": {
-        "psr-4": { "XmrPay\\": "src/" },
-        "classmap": ["third-party/monero/"]
+        "psr-4": {
+            "XmrPay\\": "src/"
+        },
+        "classmap": [
+            "third-party/monero/"
+        ]
+    },
+    "scripts": {
+        "test": "for t in autoload portable-autoload node-config node-auth node-health minimum-nodes watch-fallback scan-resume state util aggregation refund crypto native-receiver legacy-derivation-cache carrot-blake2b carrot-hash carrot-ed25519 carrot-ed25519-fast carrot-x25519 carrot-scan carrot-gateway carrot-beta3 carrot-checkpoint carrot-continuity money-exact carrot-payments block-header batch-size partial-block carrot-output-resume transaction-output-resume scan-diagnostics deadline carrot-budget stress invariant-stress; do echo \"-- $t --\"; php tests/$t.test.php || exit 1; done"
+    },
+    "extra": {
+        "xmrpay-experimental": {
+            "version": "0.3.0-alpha1",
+            "protocol": "v0.19.0.0-beta.3.1",
+            "production_ready": false,
+            "license_clearance": "upstream-licenses-retained-see-notice"
+        }
     }
 }

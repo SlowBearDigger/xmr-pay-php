@@ -1,0 +1,16 @@
+XMRPay receiver test inputs
+
+The CARROT expected values are drawn from the following Monero sources
+under the BSD 3-Clause License.
+
+carrot_convergence.cpp
+Copyright (c) 2025-2026, The Monero Project
+https://github.com/seraphis-migration/monero/blob/b13ab0cabadeb301b2ce5282b077945e9ab3a7ba/tests/unit_tests/carrot_convergence.cpp
+https://github.com/monero-project/monero/blob/b3b634b9c44e53ada5827f47fbc9f2a446704f8a/tests/unit_tests/carrot_convergence.cpp
+
+generators.cpp
+Copyright (c) 2022-2026, The Monero Project
+https://github.com/seraphis-migration/monero/blob/b13ab0cabadeb301b2ce5282b077945e9ab3a7ba/src/crypto/generators.cpp
+
+Both notices retain the redistribution conditions and disclaimer in
+../licenses/BSD-3-MONERO.txt. The protocol constants are public test inputs.

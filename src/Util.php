@@ -8,7 +8,8 @@ class Util {
 	const XMR_DECIMALS = 12;
 
 	public static function crypto_ready() {
-		return extension_loaded( 'gmp' ) && extension_loaded( 'bcmath' );
+		return extension_loaded( 'gmp' ) && extension_loaded( 'bcmath' )
+			&& extension_loaded( 'mbstring' ) && extension_loaded( 'xmrpay_receiver' );
 	}
 
 	public static function to_invoice_state( $status ) {
@@ -208,8 +209,8 @@ class Util {
 	}
 
 	private static function more_creditable( $a, $b ) {
-		$ak = ! empty( $a['commitment_ok'] ) && empty( $a['carrot'] );
-		$bk = ! empty( $b['commitment_ok'] ) && empty( $b['carrot'] );
+		$ak = ! empty( $a['commitment_ok'] ) && ( empty( $a['carrot'] ) || ! empty( $a['janus_ok'] ) );
+		$bk = ! empty( $b['commitment_ok'] ) && ( empty( $b['carrot'] ) || ! empty( $b['janus_ok'] ) );
 		if ( $ak !== $bk ) { return $ak ? $a : $b; }
 		$ap = ! empty( $a['in_pool'] );
 		$bp = ! empty( $b['in_pool'] );
@@ -251,7 +252,7 @@ class Util {
 		foreach ( $rows as $t ) {
 
 			if ( ! is_array( $t ) || empty( $t['commitment_ok'] ) ) { continue; }
-			if ( ! empty( $t['carrot'] ) ) { continue; }
+			if ( ! empty( $t['carrot'] ) && empty( $t['janus_ok'] ) ) { continue; }
 			$amt = self::row_amt_pico( $t );
 			if ( isset( $t['txid'] ) && '' !== (string) $t['txid'] ) { $txids[] = (string) $t['txid']; }
 			if ( ! empty( $t['locked'] ) ) { $locked = gmp_add( $locked, $amt ); continue; }

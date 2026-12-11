@@ -15,7 +15,8 @@ These files are the Monero cryptography primitives this package builds on. They 
 
 xmr-pay is the **verification engine on top of** these primitives (subaddress derivation,
 output detection, RingCT commitment check, confirmation/lock logic, aggregation, state machine) —
-the classic primitive files are vendored.
+the legacy primitive files are vendored. The experimental Carrot path includes separate
+PHP implementations; see [the provenance review](../../docs/CRYPTO-PROVENANCE.md).
 
 The recovered snapshot removed WordPress direct-access guards and contains local attribution
 headers. Its original vendoring commits were not recorded, so a claim that guard removal was
