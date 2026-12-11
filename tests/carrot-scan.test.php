@@ -3,8 +3,7 @@
  * CARROT external receiver scan: convergence vectors, chain parsing and fail-closed gates.
  *
  * Expected values are copied from monero-project's carrot_convergence.cpp at b13ab0c.
- * The transaction fixture is the real beta-2 regtest transaction documented in
- * research/runtime/regtest/carrot-tx.json.
+ * The transaction fixture comes from a beta-2 regtest chain.
  *
  *   php tests/carrot-scan.test.php
  */
